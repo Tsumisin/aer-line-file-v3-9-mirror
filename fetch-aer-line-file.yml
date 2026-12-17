@@ -1,0 +1,85 @@
+name: Fetch and verify AER Line File v3.9
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/fetch-aer-line-file.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aer-line-file-v3-9
+  cancel-in-progress: false
+
+jobs:
+  fetch-verify-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out provenance files
+        uses: actions/checkout@v4
+
+      - name: Download official archive and license
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 5 --retry-all-errors \
+            --output aer_v_3.9.tgz \
+            'https://zenodo.org/api/records/18881607/files/aer_v_3.9.tgz/content'
+          curl --fail --location --retry 5 --retry-all-errors \
+            --output AER-LICENSE \
+            'https://zenodo.org/api/records/18881607/files/LICENSE/content'
+
+      - name: Verify integrity and inspect archive
+        run: |
+          set -euo pipefail
+          test "$(stat -c '%s' aer_v_3.9.tgz)" = '405878572'
+          echo '2364f426c98eb21de820a5e704a791c5  aer_v_3.9.tgz' | md5sum --check --strict
+          echo '4130fd97024cac14930391afcc9f4c75  AER-LICENSE' | md5sum --check --strict
+          gzip -t aer_v_3.9.tgz
+          tar -tzf aer_v_3.9.tgz > aer_v_3.9.tar-contents.txt
+          test -s aer_v_3.9.tar-contents.txt
+          python3 - <<'PY'
+          from pathlib import PurePosixPath
+          import tarfile
+          with tarfile.open('aer_v_3.9.tgz', 'r:gz') as archive:
+              members = archive.getmembers()
+              for member in members:
+                  path = PurePosixPath(member.name)
+                  if path.is_absolute() or '..' in path.parts:
+                      raise SystemExit(f'Unsafe archive member path: {member.name!r}')
+              print(f'Archive members inspected: {len(members)}')
+          PY
+          sha256sum aer_v_3.9.tgz AER-LICENSE aer_v_3.9.tar-contents.txt > SHA256SUMS
+
+      - name: Prepare release notes
+        run: |
+          set -euo pipefail
+          {
+            echo 'Unmodified mirror of the official AER Line File Parameters v3.9.'
+            echo
+            echo 'Upstream: https://doi.org/10.5281/zenodo.18881607'
+            echo 'Official project: https://github.com/AER-RC/AER_Line_File'
+            echo 'Size: 405878572 bytes'
+            echo 'MD5: 2364f426c98eb21de820a5e704a791c5'
+            echo
+            echo 'The workflow verified exact size, MD5, gzip integrity, safe member paths, and generated SHA256SUMS and the tar member listing.'
+            echo 'Appropriate acknowledgment is given to Atmospheric and Environmental Research (AER). See AER-LICENSE.'
+          } > RELEASE_NOTES.md
+
+      - name: Create or update verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v3.9 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v3.9 aer_v_3.9.tgz AER-LICENSE SHA256SUMS aer_v_3.9.tar-contents.txt \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create v3.9 aer_v_3.9.tgz AER-LICENSE SHA256SUMS aer_v_3.9.tar-contents.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --title 'AER Line File v3.9 — verified official mirror' \
+              --notes-file RELEASE_NOTES.md \
+              --target "$GITHUB_SHA"
+          fi
